@@ -413,6 +413,11 @@ export function OfficeCanvas({
     let lastTime = performance.now();
 
     const render = (now: number) => {
+      if (document.hidden) {
+        lastTime = now;
+        rafId = window.requestAnimationFrame(render);
+        return;
+      }
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
       const timeSec = now / 1000;
