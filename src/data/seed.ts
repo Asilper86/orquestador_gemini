@@ -11,6 +11,7 @@ import {
 } from '../types/domain';
 
 export const DEFAULT_OFFICE_BG = '/sprites/office-departments.png';
+export const DEFAULT_OFFICE_BG_VERTICAL = '/sprites/office-departments-vertical.png';
 
 export const DEFAULT_SHEET_CONFIG: SpriteSheetConfig = {
   frameWidth: 64,
@@ -60,8 +61,8 @@ export const PRESET_SPRITES: PresetSpriteOption[] = [
 export const DEFAULT_CONNECTIONS: ConnectionsConfig = {
   githubUsername: 'Asilper86',
   githubToken: '',
-  gmailAddress: 'asliper86@gmail.com',
-  geminiAccountEmail: 'asliper86@gmail.com',
+  gmailAddress: 'adriansilesperez@gmail.com',
+  geminiAccountEmail: 'adriansilesperez@gmail.com',
   geminiEnabled: true,
   claudeLocalEnabled: true,
   claudeBridgeUrl: 'http://127.0.0.1:8787',
@@ -82,6 +83,8 @@ export function createDefaultAgents(
       tagline: 'Ka-Chow! Planifica, delega y valida a toda velocidad.',
       provider: 'gemini',
       accentColor: '#38bdf8',
+      homeDepartment: 'executive',
+      isCore: true,
       systemPrompt:
         'Actúa como Tech Lead y Orquestador principal. Descompón cada misión en pasos claros, asigna cada tarea al agente adecuado y consolida el resultado final asegurando coherencia técnica.',
       sprite: {
@@ -98,6 +101,8 @@ export function createDefaultAgents(
       tagline: 'Código limpio, arquitectura sólida y cero dramas.',
       provider: isHybrid ? 'claude' : 'gemini',
       accentColor: isHybrid ? '#f59e0b' : '#22d3ee',
+      homeDepartment: 'engineering',
+      isCore: true,
       systemPrompt:
         'Actúa como Ingeniero Full-Stack Senior. Implementa soluciones modulares, tipadas y mantenibles listas para producción, evitando complejidad innecesaria.',
       sprite: {
@@ -114,6 +119,8 @@ export function createDefaultAgents(
       tagline: 'Precisión del 99.1% en auditoría, tests y casos borde.',
       provider: isHybrid ? 'claude' : 'gemini',
       accentColor: isHybrid ? '#fb923c' : '#60a5fa',
+      homeDepartment: 'qa_lab',
+      isCore: true,
       systemPrompt:
         'Actúa como Especialista en QA, Seguridad y Análisis de Datos. Detecta vulnerabilidades, cuellos de botella, errores de tipado y casos borde antes de aprobar cualquier entrega.',
       sprite: {
@@ -130,6 +137,8 @@ export function createDefaultAgents(
       tagline: 'Pura imaginación en diseño UI, microcopy y experiencias memorables.',
       provider: 'gemini',
       accentColor: '#06b6d4',
+      homeDepartment: 'design',
+      isCore: true,
       systemPrompt:
         'Actúa como Director Creativo de UI/UX y Copywriting técnico. Diseña interfaces oscuras visualmente impactantes, flujos claros y documentación impecable.',
       sprite: {

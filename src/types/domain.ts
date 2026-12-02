@@ -14,7 +14,32 @@ export type AgentRuntimeStatus =
   | 'done'
   | 'error';
 
-export type SpriteMode = 'static' | 'sheet' | 'placeholder';
+export type SpriteMode = 'static' | 'sheet' | 'pixel_person' | 'placeholder';
+
+export interface PersonAppearance {
+  skinTone: string;
+  hairColor: string;
+  hairStyle: 'short' | 'spiky' | 'bob' | 'long' | 'curly' | 'bald';
+  shirtColor: string;
+  pantsColor: string;
+  accessory: 'none' | 'glasses' | 'sunglasses' | 'headset' | 'tie' | 'scarf';
+  facialHair?: 'none' | 'beard' | 'goatee' | 'mustache';
+  headgear?: 'none' | 'cap' | 'helmet' | 'beanie' | 'bandana' | 'wizard_hat';
+  headgearColor?: string;
+  jerseyStripeColor?: string;
+  coatColor?: string;
+  prop?:
+    | 'none'
+    | 'ball'
+    | 'helmet'
+    | 'lightsaber'
+    | 'portal_gun'
+    | 'mic'
+    | 'staff'
+    | 'magnifier'
+    | 'racket'
+    | 'arc_reactor';
+}
 
 export interface SpriteSheetConfig {
   frameWidth: number;
@@ -32,6 +57,7 @@ export interface SpriteConfig {
   mode: SpriteMode;
   src: string;
   sheet: SpriteSheetConfig;
+  appearance?: PersonAppearance;
 }
 
 export interface AgentConfig {
@@ -44,6 +70,9 @@ export interface AgentConfig {
   accentColor: string;
   systemPrompt: string;
   sprite: SpriteConfig;
+  homeDepartment?: DepartmentId;
+  isCore?: boolean;
+  isTemporary?: boolean;
 }
 
 export type DepartmentId =
@@ -61,6 +90,7 @@ export interface AgentRuntimeState {
   targetDepartment: DepartmentId;
   activityEmoji?: string;
   progress: number;
+  exiting?: boolean;
 }
 
 export interface OfficeChatMessage {

@@ -15,14 +15,18 @@ import { WorkspaceModal } from './components/modals/WorkspaceModal';
 import { createDefaultAgents, DEFAULT_OFFICE_BG } from './data/seed';
 import { fetchGitHubRepos } from './services/github';
 import { DEPARTMENTS } from './services/officeMap';
+import { runRealGeminiOrchestration } from './services/orchestratorClient';
 import {
+  createGeneratedAgentPersona,
   createIdleRuntimeMap,
   getHomeDepartment,
   runSimulatedOrchestration,
 } from './services/simulator';
+import { generateRealSpriteWithGemini } from './services/spriteFinder';
 import { loadAppState, resetAppState, saveAppState } from './services/storage';
 import {
   AgentConfig,
+  AgentRole,
   AgentRuntimeState,
   AppDataState,
   ClaudeBridgeMode,
@@ -46,13 +50,19 @@ const IDLE_ACTIVITIES: { dept: DepartmentId; emoji: string; text: string }[] = [
   { dept: 'meeting', emoji: '📋', text: 'Revisando la pizarra en War Room' },
 ];
 
+type ActiveView = 'office' | 'team' | 'missions' | 'console';
+
 export default function App() {
   const [data, setData] = useState<AppDataState>(() => loadAppState());
   const [selectedMissionId, setSelectedMissionId] = useState<string>('');
   const [runtimeMap, setRuntimeMap] = useState<Record<string, AgentRuntimeState>>({});
+  const [spawnedAgents, setSpawnedAgents] = useState<AgentConfig[]>([]);
   const [liveLogs, setLiveLogs] = useState<MissionLog[]>([]);
   const [runningMissionId, setRunningMissionId] = useState<string | null>(null);
   const [ambientLifeEnabled, setAmbientLifeEnabled] = useState(true);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [activeView, setActiveView] = useState<ActiveView>('office');
+  const [orchestrationError, setOrchestrationError] = useState<string>('');
   const [chatMessages, setChatMessages] = useState<OfficeChatMessage[]>(() => [
     {
       id: 'chat-welcome',
@@ -60,7 +70,7 @@ export default function App() {
       senderType: 'agent',
       provider: 'gemini',
       department: 'executive',
-      text: '¡Bienvenido a la Oficina 2D por Departamentos! Usa /reunion, /cafe, /despachos o /status, o lanza una misión para vernos movernos por los pasillos.',
+      text: '¡Oficina 2D activa! Cada agente o subagente que generes creará una persona pixel-art que entra por la puerta hacia su departamento. Prueba /spawn dev, /spawn qa, /spawn ui o Simular Orquestación.',
       timestamp: new Date().toISOString(),
     },
   ]);
@@ -124,6 +134,11 @@ export default function App() {
     [data.projects, data.activeProjectId]
   );
 
+  const allOfficeAgents = useMemo(() => {
+    if (!activeProject) return [];
+    return [...activeProject.agents, ...spawnedAgents];
+  }, [activeProject, spawnedAgents]);
+
   const projectMissions = useMemo(
     () => data.missions.filter((m) => m.projectId === data.activeProjectId),
     [data.missions, data.activeProjectId]
@@ -140,6 +155,7 @@ export default function App() {
       cancelSimRef.current = null;
       setRunningMissionId(null);
     }
+    setSpawnedAgents([]);
     if (activeProject) {
       setRuntimeMap(createIdleRuntimeMap(activeProject.agents));
     } else {
@@ -159,7 +175,7 @@ export default function App() {
       setRuntimeMap((prev) => {
         const current = prev[chosen.id];
         if (!current) return prev;
-        const home = getHomeDepartment(chosen.role);
+        const home = getHomeDepartment(chosen.role, chosen.homeDepartment);
 
         if (current.targetDepartment !== home) {
           return {
@@ -211,12 +227,138 @@ export default function App() {
     ]);
   };
 
+  const hydrateAgentRealSprite = useCallback(
+    (agentId: string, name: string, roleLabel: string, isTemporary: boolean) => {
+      void generateRealSpriteWithGemini({ name, roleLabel }).then((res) => {
+        if (!res.ok || !res.spriteUrl) return;
+        const url = res.spriteUrl;
+        if (isTemporary) {
+          setSpawnedAgents((prev) =>
+            prev.map((a) =>
+              a.id === agentId
+                ? { ...a, sprite: { ...a.sprite, mode: 'static', src: url } }
+                : a
+            )
+          );
+        } else {
+          setData((prev) => ({
+            ...prev,
+            projects: prev.projects.map((p) => ({
+              ...p,
+              agents: p.agents.map((a) =>
+                a.id === agentId
+                  ? { ...a, sprite: { ...a.sprite, mode: 'static', src: url } }
+                  : a
+              ),
+            })),
+          }));
+        }
+      });
+    },
+    []
+  );
+
+  const handleGenerateAgent = (role: AgentRole, customName?: string) => {
+    if (!activeProject) return;
+    const newPerson = createGeneratedAgentPersona({
+      role,
+      engineMode: activeProject.engineMode,
+      name: customName,
+      isTemporary: false,
+      excludeNames: allOfficeAgents.map((a) => a.characterName),
+    });
+    const dest = getHomeDepartment(newPerson.role, newPerson.homeDepartment);
+
+    setData((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === activeProject.id ? { ...p, agents: [...p.agents, newPerson] } : p
+      ),
+    }));
+
+    hydrateAgentRealSprite(
+      newPerson.id,
+      newPerson.characterName,
+      newPerson.roleLabel,
+      false
+    );
+
+    setRuntimeMap((prev) => ({
+      ...prev,
+      [newPerson.id]: {
+        agentId: newPerson.id,
+        status: 'walking',
+        targetDepartment: dest,
+        activityEmoji: '🚪',
+        bubbleText: `¡Hola! Entrando a ${DEPARTMENTS[dest].shortName}`,
+        progress: 0,
+      },
+    }));
+
+    window.setTimeout(() => {
+      setRuntimeMap((prev) => {
+        const entry = prev[newPerson.id];
+        if (!entry) return prev;
+        return {
+          ...prev,
+          [newPerson.id]: {
+            ...entry,
+            status: 'idle',
+            activityEmoji: '👋',
+            bubbleText: `Listo en ${DEPARTMENTS[dest].shortName}`,
+          },
+        };
+      });
+    }, 4200);
+
+    appendChat({
+      senderName: `${newPerson.characterName} · ${DEPARTMENTS[dest].shortName}`,
+      senderType: 'agent',
+      provider: newPerson.provider,
+      text: `¡Me uno al equipo! Acabo de entrar por la puerta hacia ${DEPARTMENTS[dest].name} (${newPerson.provider.toUpperCase()}).`,
+    });
+  };
+
+  const handleRemoveAgent = (agentId: string) => {
+    if (!activeProject) return;
+    const target = activeProject.agents.find((a) => a.id === agentId);
+    if (!target || target.isCore) return;
+
+    setRuntimeMap((prev) => ({
+      ...prev,
+      [agentId]: {
+        ...(prev[agentId] ?? {
+          agentId,
+          status: 'walking',
+          bubbleText: '',
+          targetDepartment: 'lounge',
+          progress: 0,
+        }),
+        status: 'walking',
+        activityEmoji: '👋',
+        bubbleText: '¡Hasta pronto! Saliendo...',
+        exiting: true,
+      },
+    }));
+
+    window.setTimeout(() => {
+      setData((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) =>
+          p.id === activeProject.id
+            ? { ...p, agents: p.agents.filter((a) => a.id !== agentId) }
+            : p
+        ),
+      }));
+    }, 2800);
+  };
+
   const handleQuickCommand = (command: 'meeting' | 'lounge' | 'home') => {
     if (!activeProject || runningMissionId) return;
 
     const nextMap: Record<string, AgentRuntimeState> = {};
     for (const agent of activeProject.agents) {
-      const home = getHomeDepartment(agent.role);
+      const home = getHomeDepartment(agent.role, agent.homeDepartment);
       if (command === 'meeting') {
         nextMap[agent.id] = {
           agentId: agent.id,
@@ -282,6 +424,21 @@ export default function App() {
     if (!activeProject) return;
     const lower = text.toLowerCase().trim();
 
+    if (lower.startsWith('/spawn')) {
+      const rawArg = text.trim().slice(6).trim();
+      const arg = rawArg.toLowerCase();
+      if (arg === 'qa') {
+        handleGenerateAgent('analyst_qa');
+      } else if (arg === 'ui' || arg === 'design') {
+        handleGenerateAgent('creative');
+      } else if (arg === 'dev' || arg === '') {
+        handleGenerateAgent('developer');
+      } else {
+        handleGenerateAgent('developer', rawArg);
+      }
+      return;
+    }
+
     if (lower === '/reunion') {
       handleQuickCommand('meeting');
       appendChat({
@@ -316,16 +473,18 @@ export default function App() {
     }
 
     if (lower === '/status') {
-      const summary = activeProject.agents
+      const summary = allOfficeAgents
         .map((a) => {
-          const dept = runtimeMap[a.id]?.targetDepartment ?? getHomeDepartment(a.role);
+          const dept =
+            runtimeMap[a.id]?.targetDepartment ??
+            getHomeDepartment(a.role, a.homeDepartment);
           return `${a.characterName}: ${DEPARTMENTS[dept].shortName}`;
         })
         .join(' · ');
       appendChat({
         senderName: 'Sistema de Oficina',
         senderType: 'system',
-        text: `Ubicación actual — ${summary}`,
+        text: `Ubicación actual (${allOfficeAgents.length} personas) — ${summary}`,
       });
       return;
     }
@@ -380,7 +539,7 @@ export default function App() {
       senderName: 'Rayo McQueen · Dirección',
       senderType: 'agent',
       provider: 'gemini',
-      text: `Anotado en ${activeProject.name}. Crea una misión en el Kanban o pulsa "Simular Orquestación" para ejecutarla por departamentos.`,
+      text: `Anotado en ${activeProject.name}. Usa /spawn dev|qa|ui para generar una persona nueva o lanza "Simular Orquestación".`,
     });
   };
 
@@ -390,12 +549,13 @@ export default function App() {
       cancelSimRef.current = null;
     }
     setRunningMissionId(null);
+    setSpawnedAgents([]);
     if (activeProject) {
       setRuntimeMap(createIdleRuntimeMap(activeProject.agents));
     }
   };
 
-  const startSimulation = (targetMission?: Mission) => {
+  const startRealOrchestration = (targetMission?: Mission) => {
     if (!activeProject) return;
     if (cancelSimRef.current) {
       cancelSimRef.current();
@@ -407,9 +567,8 @@ export default function App() {
       const autoMission: Mission = {
         id: `mis-${Date.now()}`,
         projectId: activeProject.id,
-        title: `Simulación por departamentos · ${activeProject.name}`,
-        description:
-          'Flujo completo desde War Room hacia Ingeniería, Laboratorio QA, Cafetería y Estudio Creativo.',
+        title: `Auditoría y plan técnico · ${activeProject.name}`,
+        description: `Analiza la arquitectura del proyecto ${activeProject.name} (${activeProject.techStack}), propón mejoras concretas con código y un checklist QA.`,
         status: 'pending',
         priority: 'high',
         createdAt: now,
@@ -424,20 +583,35 @@ export default function App() {
       missionToRun = autoMission;
     }
 
+    setOrchestrationError('');
     setSelectedMissionId(missionToRun.id);
     setLiveLogs([]);
+    setSpawnedAgents([]);
     setRunningMissionId(missionToRun.id);
+    setActiveView('office');
 
     appendChat({
       senderName: 'Rayo McQueen · Dirección',
       senderType: 'agent',
       provider: 'gemini',
-      text: `Iniciando misión "${missionToRun.title}". ¡Reunión inmediata en War Room!`,
+      text: `Ejecutando con Gemini real (/api/orchestrate): "${missionToRun.title}".`,
     });
 
     const missionId = missionToRun.id;
-    cancelSimRef.current = runSimulatedOrchestration(activeProject, missionToRun, {
+    cancelSimRef.current = runRealGeminiOrchestration(activeProject, missionToRun, {
       onRuntimeChange: (states) => setRuntimeMap(states),
+      onSpawnAgent: (subagent) => {
+        setSpawnedAgents((prev) => [...prev, subagent]);
+        hydrateAgentRealSprite(
+          subagent.id,
+          subagent.characterName,
+          subagent.roleLabel,
+          true
+        );
+      },
+      onDespawnAgent: (agentId) => {
+        setSpawnedAgents((prev) => prev.filter((a) => a.id !== agentId));
+      },
       onLog: (log) => {
         setLiveLogs((prev) => [...prev, log]);
         setData((prev) => ({
@@ -474,7 +648,114 @@ export default function App() {
           senderName: 'Rayo McQueen · Dirección',
           senderType: 'agent',
           provider: 'gemini',
-          text: 'Ka-Chow! Misión completada y consolidada en el panel Markdown.',
+          text: 'Ka-Chow! Orquestación real con Gemini finalizada. Revisa el entregable en Chat & Docs.',
+        });
+      },
+      onError: (message) => {
+        setOrchestrationError(message);
+      },
+      onFinish: () => {
+        cancelSimRef.current = null;
+        setRunningMissionId(null);
+      },
+    });
+  };
+
+  const startSimulation = (targetMission?: Mission) => {
+    if (!activeProject) return;
+    setOrchestrationError('');
+    if (cancelSimRef.current) {
+      cancelSimRef.current();
+    }
+
+    let missionToRun = targetMission ?? selectedMission;
+    if (!missionToRun) {
+      const now = new Date().toISOString();
+      const autoMission: Mission = {
+        id: `mis-${Date.now()}`,
+        projectId: activeProject.id,
+        title: `Simulación con personas dinámicas · ${activeProject.name}`,
+        description:
+          'Cada paso delegado genera una persona pixel-art que entra al edificio, trabaja en su departamento y sale al completar.',
+        status: 'pending',
+        priority: 'high',
+        createdAt: now,
+        updatedAt: now,
+        outputMarkdown: '',
+        logs: [],
+      };
+      setData((prev) => ({
+        ...prev,
+        missions: [autoMission, ...prev.missions],
+      }));
+      missionToRun = autoMission;
+    }
+
+    setSelectedMissionId(missionToRun.id);
+    setLiveLogs([]);
+    setSpawnedAgents([]);
+    setRunningMissionId(missionToRun.id);
+    setActiveView('office');
+
+    appendChat({
+      senderName: 'Rayo McQueen · Dirección',
+      senderType: 'agent',
+      provider: 'gemini',
+      text: `Lanzando "${missionToRun.title}". Generando subagentes especialistas en la puerta principal...`,
+    });
+
+    const missionId = missionToRun.id;
+    cancelSimRef.current = runSimulatedOrchestration(activeProject, missionToRun, {
+      onRuntimeChange: (states) => setRuntimeMap(states),
+      onSpawnAgent: (subagent) => {
+        setSpawnedAgents((prev) => [...prev, subagent]);
+        hydrateAgentRealSprite(
+          subagent.id,
+          subagent.characterName,
+          subagent.roleLabel,
+          true
+        );
+      },
+      onDespawnAgent: (agentId) => {
+        setSpawnedAgents((prev) => prev.filter((a) => a.id !== agentId));
+      },
+      onLog: (log) => {
+        setLiveLogs((prev) => [...prev, log]);
+        setData((prev) => ({
+          ...prev,
+          missions: prev.missions.map((m) =>
+            m.id === missionId ? { ...m, logs: [...m.logs, log] } : m
+          ),
+        }));
+      },
+      onMissionStatus: (id, status) => {
+        setData((prev) => ({
+          ...prev,
+          missions: prev.missions.map((m) =>
+            m.id === id
+              ? { ...m, status, updatedAt: new Date().toISOString() }
+              : m
+          ),
+        }));
+      },
+      onMissionComplete: (id, markdown) => {
+        setData((prev) => ({
+          ...prev,
+          missions: prev.missions.map((m) =>
+            m.id === id
+              ? {
+                  ...m,
+                  outputMarkdown: markdown,
+                  updatedAt: new Date().toISOString(),
+                }
+              : m
+          ),
+        }));
+        appendChat({
+          senderName: 'Rayo McQueen · Dirección',
+          senderType: 'agent',
+          provider: 'gemini',
+          text: 'Ka-Chow! Todos los subagentes completaron su trabajo y el reporte Markdown está listo.',
         });
       },
       onFinish: () => {
@@ -631,17 +912,23 @@ export default function App() {
 
   const handleSaveAgent = (updated: AgentConfig) => {
     if (!activeProject) return;
-    setData((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) =>
-        p.id === activeProject.id
-          ? {
-              ...p,
-              agents: p.agents.map((a) => (a.id === updated.id ? updated : a)),
-            }
-          : p
-      ),
-    }));
+    if (updated.isTemporary) {
+      setSpawnedAgents((prev) =>
+        prev.map((a) => (a.id === updated.id ? updated : a))
+      );
+    } else {
+      setData((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) =>
+          p.id === activeProject.id
+            ? {
+                ...p,
+                agents: p.agents.map((a) => (a.id === updated.id ? updated : a)),
+              }
+            : p
+        ),
+      }));
+    }
     setEditingAgent(null);
   };
 
@@ -766,13 +1053,21 @@ export default function App() {
     setLiveLogs([]);
   };
 
+  const isOfficeLocked = activeView === 'office' && Boolean(activeProject);
+
   return (
-    <div className="flex min-h-screen flex-col lg:flex-row">
+    <div
+      className={`flex flex-col lg:flex-row ${
+        isOfficeLocked ? 'h-[100dvh] overflow-hidden' : 'min-h-[100dvh]'
+      }`}
+    >
       <Sidebar
         workspaces={data.workspaces}
         projects={data.projects}
         activeWorkspaceId={data.activeWorkspaceId}
         activeProjectId={data.activeProjectId}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
         onSelectWorkspace={handleSelectWorkspace}
         onSelectProject={handleSelectProject}
         onCreateWorkspace={() => setWorkspaceModal({ open: true, editing: null })}
@@ -784,15 +1079,21 @@ export default function App() {
         onResetDemo={handleResetDemo}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div
+        className={`flex min-w-0 flex-1 flex-col ${
+          isOfficeLocked ? 'min-h-0 overflow-hidden' : ''
+        }`}
+      >
         <Header
           workspace={activeWorkspace}
           project={activeProject}
           connections={data.connections}
           repoCount={repos.length}
-          isSimulating={Boolean(runningMissionId)}
+          isRunning={Boolean(runningMissionId)}
+          onOpenMobileMenu={() => setMobileSidebarOpen(true)}
+          onRunReal={() => startRealOrchestration()}
           onSimulate={() => startSimulation()}
-          onStopSimulation={stopSimulation}
+          onStopExecution={stopSimulation}
           onEditProject={() =>
             activeProject && setProjectModal({ open: true, editing: activeProject })
           }
@@ -802,15 +1103,37 @@ export default function App() {
           onCreateMission={() => setMissionModal({ open: true, editing: null })}
         />
 
-        <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 p-4 sm:p-5">
+        {orchestrationError && (
+          <div className="mx-3 mt-2 flex items-center justify-between gap-3 rounded-xl border border-rose-500/45 bg-rose-950/70 px-3.5 py-2 text-xs text-rose-200 sm:mx-4">
+            <div className="flex items-center gap-2">
+              <i className="fa-solid fa-triangle-exclamation text-rose-400" />
+              <span>{orchestrationError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setOrchestrationError('')}
+              className="shrink-0 rounded p-1 text-rose-300 hover:bg-rose-500/20"
+            >
+              <i className="fa-solid fa-xmark" />
+            </button>
+          </div>
+        )}
+
+        <main
+          className={`mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-2 sm:gap-3 ${
+            isOfficeLocked
+              ? 'min-h-0 overflow-hidden p-1.5 pb-[68px] sm:p-3 lg:pb-3'
+              : 'p-3 pb-24 sm:p-4 lg:pb-4'
+          }`}
+        >
           {!activeProject ? (
-            <div className="glass-panel flex flex-1 flex-col items-center justify-center rounded-2xl p-10 text-center">
+            <div className="glass-panel flex flex-1 flex-col items-center justify-center rounded-2xl p-8 text-center">
               <i className="fa-solid fa-folder-plus mb-3 text-4xl text-cyan-400" />
               <h2 className="text-lg font-bold text-slate-100">
                 Crea tu primer proyecto en {activeWorkspace?.name ?? 'esta área'}
               </h2>
               <p className="mt-1 max-w-md text-xs text-slate-400">
-                Cada proyecto cuenta con su propio modo de motor (Solo Gemini o Gemini + Claude), su oficina 2D por departamentos y su equipo de 4 agentes.
+                Cada proyecto cuenta con su propio modo de motor (Solo Gemini o Gemini + Claude), su oficina 2D por departamentos y generación dinámica de agentes.
               </p>
               <button
                 type="button"
@@ -823,51 +1146,153 @@ export default function App() {
             </div>
           ) : (
             <>
-              <OfficeCanvas
-                agents={activeProject.agents}
-                runtimeMap={runtimeMap}
-                engineMode={activeProject.engineMode}
-                backgroundUrl={activeProject.officeBackgroundUrl}
-                activeMissionTitle={selectedMission?.title}
-                isSimulating={Boolean(runningMissionId)}
-                ambientLifeEnabled={ambientLifeEnabled}
-                onToggleAmbientLife={() => setAmbientLifeEnabled((v) => !v)}
-                onQuickCommand={handleQuickCommand}
-                onSelectDepartment={handleSelectDepartment}
-                onSelectAgent={(agent) => setEditingAgent(agent)}
-              />
+              <div className="hidden items-center justify-between gap-2 lg:flex">
+                <div className="glass-card inline-flex items-center gap-1 rounded-2xl p-1">
+                  {(
+                    [
+                      { id: 'office', label: 'Oficina 2D', icon: 'fa-building' },
+                      {
+                        id: 'team',
+                        label: `Personajes (${allOfficeAgents.length})`,
+                        icon: 'fa-users',
+                      },
+                      {
+                        id: 'missions',
+                        label: `Misiones (${projectMissions.length})`,
+                        icon: 'fa-table-columns',
+                      },
+                      {
+                        id: 'console',
+                        label: `Chat & Docs (${liveLogs.length})`,
+                        icon: 'fa-terminal',
+                      },
+                    ] as const
+                  ).map((tab) => {
+                    const isCurrent = activeView === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setActiveView(tab.id)}
+                        className={`inline-flex items-center gap-2 rounded-xl px-4 py-1.5 text-xs font-bold transition ${
+                          isCurrent
+                            ? 'bg-gradient-to-r from-cyan-500/25 to-sky-500/20 text-cyan-200 shadow-inner ring-1 ring-cyan-400/40'
+                            : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
+                        }`}
+                      >
+                        <i className={`fa-solid ${tab.icon}`} />
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
 
-              <AgentRoster
-                agents={activeProject.agents}
-                runtimeMap={runtimeMap}
-                onSelectAgent={(agent) => setEditingAgent(agent)}
-              />
+                {liveLogs.length > 0 && activeView === 'office' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('console')}
+                    className="glass-card flex max-w-md items-center gap-2 truncate rounded-xl px-3 py-1.5 text-[11px] text-slate-300 transition hover:border-cyan-400/50"
+                  >
+                    <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-cyan-400" />
+                    <span className="truncate">
+                      <strong className="text-cyan-300">
+                        {liveLogs[liveLogs.length - 1].agentName}:
+                      </strong>{' '}
+                      {liveLogs[liveLogs.length - 1].message}
+                    </span>
+                  </button>
+                )}
+              </div>
 
-              <KanbanBoard
-                missions={projectMissions}
-                selectedMissionId={selectedMission?.id ?? ''}
-                runningMissionId={runningMissionId}
-                onSelectMission={setSelectedMissionId}
-                onMoveMission={handleMoveMission}
-                onRunMission={(mission) => startSimulation(mission)}
-                onEditMission={(mission) =>
-                  setMissionModal({ open: true, editing: mission })
-                }
-                onDeleteMission={handleDeleteMission}
-                onCreateMission={() => setMissionModal({ open: true, editing: null })}
-              />
+              {activeView === 'office' && (
+                <div className="flex min-h-0 flex-1 flex-col">
+                  <OfficeCanvas
+                    agents={allOfficeAgents}
+                    runtimeMap={runtimeMap}
+                    engineMode={activeProject.engineMode}
+                    backgroundUrl={activeProject.officeBackgroundUrl}
+                    activeMissionTitle={selectedMission?.title}
+                    isSimulating={Boolean(runningMissionId)}
+                    ambientLifeEnabled={ambientLifeEnabled}
+                    onToggleAmbientLife={() => setAmbientLifeEnabled((v) => !v)}
+                    onQuickCommand={handleQuickCommand}
+                    onGenerateAgent={handleGenerateAgent}
+                    onSelectDepartment={handleSelectDepartment}
+                    onSelectAgent={(agent) => setEditingAgent(agent)}
+                  />
+                </div>
+              )}
 
-              <LiveConsoleAndOutput
-                agents={activeProject.agents}
-                mission={selectedMission}
-                liveLogs={liveLogs}
-                chatMessages={chatMessages}
-                onSendChat={handleSendChat}
-                onClearLogs={() => setLiveLogs([])}
-              />
+              {activeView === 'team' && (
+                <AgentRoster
+                  agents={allOfficeAgents}
+                  runtimeMap={runtimeMap}
+                  onSelectAgent={(agent) => setEditingAgent(agent)}
+                  onGenerateAgent={handleGenerateAgent}
+                  onRemoveAgent={handleRemoveAgent}
+                />
+              )}
+
+              {activeView === 'missions' && (
+                <KanbanBoard
+                  missions={projectMissions}
+                  selectedMissionId={selectedMission?.id ?? ''}
+                  runningMissionId={runningMissionId}
+                  onSelectMission={setSelectedMissionId}
+                  onMoveMission={handleMoveMission}
+                  onRunMissionReal={(mission) => startRealOrchestration(mission)}
+                  onRunMissionSim={(mission) => startSimulation(mission)}
+                  onEditMission={(mission) =>
+                    setMissionModal({ open: true, editing: mission })
+                  }
+                  onDeleteMission={handleDeleteMission}
+                  onCreateMission={() => setMissionModal({ open: true, editing: null })}
+                />
+              )}
+
+              {activeView === 'console' && (
+                <LiveConsoleAndOutput
+                  agents={allOfficeAgents}
+                  mission={selectedMission}
+                  liveLogs={liveLogs}
+                  chatMessages={chatMessages}
+                  onSendChat={handleSendChat}
+                  onClearLogs={() => setLiveLogs([])}
+                />
+              )}
             </>
           )}
         </main>
+
+        <nav className="glass-panel safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-slate-800/90 px-2 pt-1.5 lg:hidden">
+          <div className="grid grid-cols-4 gap-1">
+            {(
+              [
+                { id: 'office', label: 'Oficina', icon: 'fa-building' },
+                { id: 'team', label: `Personajes`, icon: 'fa-users' },
+                { id: 'missions', label: `Misiones`, icon: 'fa-table-columns' },
+                { id: 'console', label: 'Chat/Docs', icon: 'fa-terminal' },
+              ] as const
+            ).map((tab) => {
+              const active = activeView === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveView(tab.id)}
+                  className={`flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-semibold transition active:scale-95 ${
+                    active
+                      ? 'bg-cyan-500/15 text-cyan-300'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <i className={`fa-solid ${tab.icon} text-sm`} />
+                  <span className="truncate">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
       </div>
 
       {editingAgent && activeProject && (

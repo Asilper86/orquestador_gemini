@@ -32,19 +32,35 @@ export function loadAppState(): AppDataState {
     );
     const fallbackProject = parsed.projects.find((p) => p.workspaceId === activeWorkspaceId);
 
+    const mergedConnections = {
+      ...DEFAULT_CONNECTIONS,
+      ...(parsed.connections ?? {}),
+    };
+    if (mergedConnections.gmailAddress === 'asliper86@gmail.com') {
+      mergedConnections.gmailAddress = DEFAULT_CONNECTIONS.gmailAddress;
+    }
+    if (mergedConnections.geminiAccountEmail === 'asliper86@gmail.com') {
+      mergedConnections.geminiAccountEmail = DEFAULT_CONNECTIONS.geminiAccountEmail;
+    }
+
     return {
       workspaces: parsed.workspaces,
       projects: parsed.projects.map((p) => ({
         ...p,
         officeBackgroundUrl: p.officeBackgroundUrl || DEFAULT_OFFICE_BG,
+        agents: p.agents.map((a, idx) => ({
+          ...a,
+          isCore: typeof a.isCore === 'boolean' ? a.isCore : idx < 4,
+          sprite:
+            a.sprite.mode === 'pixel_person' && a.sprite.src.startsWith('http')
+              ? { ...a.sprite, src: '' }
+              : a.sprite,
+        })),
       })),
       missions: parsed.missions,
       activeWorkspaceId,
       activeProjectId: projectInWorkspace?.id ?? fallbackProject?.id ?? '',
-      connections: {
-        ...DEFAULT_CONNECTIONS,
-        ...(parsed.connections ?? {}),
-      },
+      connections: mergedConnections,
     };
   } catch {
     const seed = createSeedState();

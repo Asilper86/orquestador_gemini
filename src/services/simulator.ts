@@ -1,23 +1,32 @@
+import { DEFAULT_SHEET_CONFIG } from '../data/seed';
 import {
   AgentConfig,
   AgentRole,
   AgentRuntimeState,
   DepartmentId,
+  EngineMode,
   Mission,
   MissionLog,
   MissionStatus,
   Project,
 } from '../types/domain';
+import { pickCelebrityForRole } from './celebrityRoster';
 
 export interface SimulationCallbacks {
   onRuntimeChange: (states: Record<string, AgentRuntimeState>) => void;
+  onSpawnAgent: (agent: AgentConfig) => void;
+  onDespawnAgent: (agentId: string) => void;
   onLog: (log: MissionLog) => void;
   onMissionStatus: (missionId: string, status: MissionStatus) => void;
   onMissionComplete: (missionId: string, markdown: string) => void;
   onFinish: () => void;
 }
 
-export function getHomeDepartment(role: AgentRole): DepartmentId {
+export function getHomeDepartment(
+  role: AgentRole,
+  customDept?: DepartmentId
+): DepartmentId {
+  if (customDept) return customDept;
   switch (role) {
     case 'orchestrator':
       return 'executive';
@@ -39,12 +48,65 @@ export function createIdleRuntimeMap(
       agentId: agent.id,
       status: 'idle',
       bubbleText: '',
-      targetDepartment: getHomeDepartment(agent.role),
+      targetDepartment: getHomeDepartment(agent.role, agent.homeDepartment),
       activityEmoji: '',
       progress: 0,
     };
   }
   return map;
+}
+
+export function createGeneratedAgentPersona(options: {
+  role: AgentRole;
+  engineMode: EngineMode;
+  roleLabel?: string;
+  name?: string;
+  department?: DepartmentId;
+  isTemporary?: boolean;
+  excludeNames?: string[];
+}): AgentConfig {
+  const uniqueSeed = `person-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const useClaude =
+    options.engineMode === 'gemini_claude' &&
+    (options.role === 'developer' || options.role === 'analyst_qa');
+  const provider = useClaude ? 'claude' : 'gemini';
+  const celebrity = pickCelebrityForRole(options.role, options.excludeNames);
+  const personName = options.name?.trim() || celebrity.name;
+  const homeDepartment = getHomeDepartment(options.role, options.department);
+
+  const defaultLabels: Record<AgentRole, string> = {
+    orchestrator: `Coord · ${celebrity.category}`,
+    developer: `Dev · ${celebrity.category}`,
+    analyst_qa: `QA · ${celebrity.category}`,
+    creative: `UI · ${celebrity.category}`,
+  };
+
+  const defaultPrompts: Record<AgentRole, string> = {
+    orchestrator: 'Apoya la coordinación, seguimiento de hitos y resumen técnico.',
+    developer: 'Implementa código limpio, tipado estricto y pruebas unitarias.',
+    analyst_qa: 'Detecta bugs, regresiones, casos borde y riesgos de seguridad.',
+    creative: 'Crea interfaces limpias, copy directo y micro-interacciones.',
+  };
+
+  return {
+    id: uniqueSeed,
+    role: options.role,
+    roleLabel: options.roleLabel?.trim() || defaultLabels[options.role],
+    characterName: personName,
+    tagline: celebrity.tagline,
+    provider,
+    accentColor: provider === 'claude' ? '#f59e0b' : '#38bdf8',
+    homeDepartment,
+    isCore: false,
+    isTemporary: Boolean(options.isTemporary),
+    systemPrompt: defaultPrompts[options.role],
+    sprite: {
+      mode: 'pixel_person',
+      src: '',
+      sheet: { ...DEFAULT_SHEET_CONFIG },
+      appearance: { ...celebrity.appearance },
+    },
+  };
 }
 
 function findAgentByRole(agents: AgentConfig[], role: AgentRole): AgentConfig | undefined {
@@ -70,7 +132,11 @@ function makeLog(
   };
 }
 
-function buildSimulatedMarkdown(project: Project, mission: Mission): string {
+function buildSimulatedMarkdown(
+  project: Project,
+  mission: Mission,
+  subagents: AgentConfig[]
+): string {
   const orchestrator = findAgentByRole(project.agents, 'orchestrator');
   const developer = findAgentByRole(project.agents, 'developer');
   const analyst = findAgentByRole(project.agents, 'analyst_qa');
@@ -81,45 +147,47 @@ function buildSimulatedMarkdown(project: Project, mission: Mission): string {
     ? 'Híbrido (Gemini Orquestador + Claude Code Local en tareas técnicas)'
     : '100% Gemini (Orquestación y ejecución unificada)';
 
+  const spawnedList = subagents
+    .map((s) => `- **${s.characterName}** (${s.roleLabel} · ${s.provider.toUpperCase()})`)
+    .join('\n');
+
   return `## Entrega consolidada: ${mission.title}
 
 - **Proyecto:** ${project.name}
 - **Motor:** ${engineSummary}
 - **Repositorio:** ${project.githubRepo || 'Sin repositorio enlazado'}
 
+### Subagentes generados para esta misión
+${spawnedList}
+
 ### 1. Dirección y Planificación (${orchestrator?.characterName ?? 'Orquestador'})
-Reunión en Sala War Room completada. Se dividió la misión respetando el stack \`${project.techStack}\`:
-1. Departamento de Ingeniería: implementación modular y contratos tipados.
-2. Laboratorio QA: auditoría de seguridad, validaciones y casos borde.
-3. Estudio Creativo: experiencia visual, microcopy y documentación.
+Reunión en Sala War Room completada. Se generaron 3 personas especialistas dinámicas para apoyar a cada departamento respetando el stack \`${project.techStack}\`.
 
 ### 2. Departamento de Ingeniería (${developer?.characterName ?? 'Programador'} · ${developer?.provider.toUpperCase() ?? 'GEMINI'})
 \`\`\`typescript
-export interface MissionExecutionResult {
+export interface SpawnedSubagentReport {
   missionId: string;
   engineMode: '${project.engineMode}';
+  spawnedPersonas: number;
   verified: boolean;
-  departments: string[];
 }
 
-export function buildExecutionSummary(missionId: string): MissionExecutionResult {
+export function buildMissionReport(missionId: string): SpawnedSubagentReport {
   return {
     missionId,
     engineMode: '${project.engineMode}',
+    spawnedPersonas: ${subagents.length},
     verified: true,
-    departments: ['Dirección', 'Ingeniería', 'Laboratorio QA', 'Diseño'],
   };
 }
 \`\`\`
 
 ### 3. Laboratorio QA (${analyst?.characterName ?? 'Analista QA'} · ${analyst?.provider.toUpperCase() ?? 'GEMINI'})
 - Validación de tipos estrictos sin errores de compilación.
-- Manejo seguro de estados, cancelaciones y rutas por pasillo.
-- Aislamiento verificado entre modo \`gemini_only\` y \`gemini_claude\`.
+- Ciclo de vida de agentes verificado: entrada por puerta principal -> trabajo en departamento -> salida limpia.
 
 ### 4. Estudio de Diseño (${creative?.characterName ?? 'Creativo'} · GEMINI)
-- Interfaz oscura tipo videojuego 2D con salas por departamento.
-- Bloques de código y reporte Markdown listos para copiar en un clic.`;
+- Interfaz oscura tipo videojuego 2D con salas por departamento y personas pixel-art dinámicas.`;
 }
 
 export function runSimulatedOrchestration(
@@ -138,14 +206,50 @@ export function runSimulatedOrchestration(
 
   const isHybrid = project.engineMode === 'gemini_claude';
 
+  const existingNames = project.agents.map((a) => a.characterName);
+
+  const subDev = createGeneratedAgentPersona({
+    role: 'developer',
+    engineMode: project.engineMode,
+    roleLabel: 'Subagente Backend/TS',
+    department: 'engineering',
+    isTemporary: true,
+    excludeNames: existingNames,
+  });
+
+  const subDesign = createGeneratedAgentPersona({
+    role: 'creative',
+    engineMode: project.engineMode,
+    roleLabel: 'Subagente UI/Copy',
+    department: 'design',
+    isTemporary: true,
+    excludeNames: [...existingNames, subDev.characterName],
+  });
+
+  const subQa = createGeneratedAgentPersona({
+    role: 'analyst_qa',
+    engineMode: project.engineMode,
+    roleLabel: 'Subagente Auditor QA',
+    department: 'qa_lab',
+    isTemporary: true,
+    excludeNames: [...existingNames, subDev.characterName, subDesign.characterName],
+  });
+
   const patchAgent = (
     agent: AgentConfig,
     patch: Partial<AgentRuntimeState>
   ) => {
+    const base: AgentRuntimeState = currentStates[agent.id] ?? {
+      agentId: agent.id,
+      status: 'idle',
+      bubbleText: '',
+      targetDepartment: getHomeDepartment(agent.role, agent.homeDepartment),
+      progress: 0,
+    };
     currentStates = {
       ...currentStates,
       [agent.id]: {
-        ...currentStates[agent.id],
+        ...base,
         ...patch,
       },
     };
@@ -167,21 +271,14 @@ export function runSimulatedOrchestration(
       status: 'walking',
       targetDepartment: 'meeting',
       activityEmoji: '📋',
-      bubbleText: '¡A Sala de Reuniones! Trazando plan...',
+      bubbleText: '¡A War Room! Creando equipo de misión...',
       progress: 15,
     });
     patchAgent(developer, {
       status: 'walking',
       targetDepartment: 'meeting',
       activityEmoji: '💻',
-      bubbleText: 'Yendo al briefing técnico...',
-      progress: 10,
-    });
-    patchAgent(creative, {
-      status: 'walking',
-      targetDepartment: 'meeting',
-      activityEmoji: '🎨',
-      bubbleText: 'Traigo ideas para la UI...',
+      bubbleText: 'Recibiendo plan técnico...',
       progress: 10,
     });
     callbacks.onLog(
@@ -189,112 +286,126 @@ export function runSimulatedOrchestration(
         mission.id,
         orchestrator,
         'info',
-        `Convocando reunión en Sala War Room para "${mission.title}" (${isHybrid ? 'Gemini + Claude' : 'Solo Gemini'}).`
+        `Planificando "${mission.title}" en War Room (${isHybrid ? 'Gemini + Claude' : 'Solo Gemini'}).`
       )
     );
   });
 
-  schedule(2400, () => {
+  schedule(2200, () => {
     patchAgent(orchestrator, {
       status: 'working',
       targetDepartment: 'meeting',
       activityEmoji: '⚡',
-      bubbleText: 'Generando plan JSON con 3 departamentos...',
+      bubbleText: 'Generando subagentes para Ingeniería y Diseño...',
       progress: 35,
     });
-    callbacks.onLog(
-      makeLog(
-        mission.id,
-        orchestrator,
-        'action',
-        'Plan estructurado asignado: Ingeniería -> Laboratorio QA -> Estudio de Diseño.'
-      )
-    );
-  });
 
-  schedule(4200, () => {
-    patchAgent(orchestrator, {
+    callbacks.onSpawnAgent(subDev);
+    patchAgent(subDev, {
       status: 'walking',
       targetDepartment: 'engineering',
-      activityEmoji: '🤝',
-      bubbleText: 'Pasando spec a Ingeniería...',
-      progress: 50,
+      activityEmoji: '🚪',
+      bubbleText: 'Entrando al edificio -> Ingeniería',
+      progress: 10,
     });
-    patchAgent(developer, {
-      status: 'walking',
-      targetDepartment: 'engineering',
-      activityEmoji: '💻',
-      bubbleText: 'Volviendo a Ingeniería a picar código',
-      progress: 25,
-    });
-    patchAgent(creative, {
+
+    callbacks.onSpawnAgent(subDesign);
+    patchAgent(subDesign, {
       status: 'walking',
       targetDepartment: 'design',
-      activityEmoji: '🎨',
-      bubbleText: 'Al Estudio Creativo a diseñar la magia',
-      progress: 25,
+      activityEmoji: '🚪',
+      bubbleText: 'Entrando al edificio -> Diseño UI',
+      progress: 10,
     });
+
     callbacks.onLog(
       makeLog(
         mission.id,
-        developer,
+        subDev,
         'info',
-        isHybrid
-          ? 'Activando puente local de Claude Code en el Departamento de Ingeniería.'
-          : 'Iniciando desarrollo en motor Gemini desde Ingeniería.'
+        `Nueva persona generada: ${subDev.characterName} entra por la puerta hacia Ingeniería.`
+      )
+    );
+    callbacks.onLog(
+      makeLog(
+        mission.id,
+        subDesign,
+        'info',
+        `Nueva persona generada: ${subDesign.characterName} entra por la puerta hacia Diseño UI.`
       )
     );
   });
 
-  schedule(6600, () => {
+  schedule(4800, () => {
     patchAgent(orchestrator, {
       status: 'walking',
       targetDepartment: 'executive',
       activityEmoji: '📡',
-      bubbleText: 'Supervisando desde Dirección',
-      progress: 60,
+      bubbleText: 'Supervisando departamentos',
+      progress: 55,
     });
     patchAgent(developer, {
-      status: 'working',
+      status: 'walking',
       targetDepartment: 'engineering',
       activityEmoji: '💻',
-      bubbleText: isHybrid
-        ? 'Claude Code escribiendo módulos...'
-        : 'Implementando arquitectura TypeScript...',
-      progress: 70,
+      bubbleText: `Coordinando con ${subDev.characterName}`,
+      progress: 35,
     });
     patchAgent(creative, {
       status: 'working',
       targetDepartment: 'design',
+      activityEmoji: '🎨',
+      bubbleText: `Dirigiendo a ${subDesign.characterName}`,
+      progress: 55,
+    });
+    patchAgent(subDev, {
+      status: 'working',
+      targetDepartment: 'engineering',
+      activityEmoji: '💻',
+      bubbleText: isHybrid
+        ? 'Claude Code implementando módulo...'
+        : 'Programando servicios en Gemini...',
+      progress: 65,
+    });
+    patchAgent(subDesign, {
+      status: 'working',
+      targetDepartment: 'design',
       activityEmoji: '✨',
-      bubbleText: 'Creando interfaz y microcopy dorado...',
-      progress: 75,
+      bubbleText: 'Puliendo componentes y copy UI...',
+      progress: 70,
     });
     callbacks.onLog(
       makeLog(
         mission.id,
-        developer,
+        subDev,
         'action',
-        'Construyendo componentes modulares y contratos tipados.'
+        'Escribiendo arquitectura modular y contratos TypeScript.'
       )
     );
     callbacks.onLog(
       makeLog(
         mission.id,
-        creative,
+        subDesign,
         'action',
-        'Diseñando estética dark glassmorphism y documentación visual.'
+        'Maquetando vistas glassmorphism y documentación Markdown.'
       )
     );
   });
 
-  schedule(9400, () => {
+  schedule(7600, () => {
     patchAgent(developer, {
-      status: 'walking',
-      targetDepartment: 'qa_lab',
-      activityEmoji: '📦',
-      bubbleText: 'Entregando build al Laboratorio QA',
-      progress: 95,
+      status: 'working',
+      targetDepartment: 'engineering',
+      activityEmoji: '🔧',
+      bubbleText: 'Revisando PR del subagente...',
+      progress: 80,
+    });
+    patchAgent(subDesign, {
+      status: 'done',
+      targetDepartment: 'design',
+      activityEmoji: '✅',
+      bubbleText: 'UI entregada, me retiro',
+      progress: 100,
     });
     patchAgent(creative, {
       status: 'done',
@@ -303,70 +414,115 @@ export function runSimulatedOrchestration(
       bubbleText: '¡Boleto dorado de diseño listo!',
       progress: 100,
     });
+  });
+
+  schedule(8800, () => {
+    patchAgent(subDesign, {
+      status: 'walking',
+      targetDepartment: 'design',
+      activityEmoji: '👋',
+      bubbleText: 'Saliendo de la oficina...',
+      exiting: true,
+    });
+
+    patchAgent(subDev, {
+      status: 'done',
+      targetDepartment: 'engineering',
+      activityEmoji: '✅',
+      bubbleText: 'Build listo para QA',
+      progress: 100,
+    });
+
+    callbacks.onSpawnAgent(subQa);
+    patchAgent(subQa, {
+      status: 'walking',
+      targetDepartment: 'qa_lab',
+      activityEmoji: '🚪',
+      bubbleText: 'Entrando -> Laboratorio QA',
+      progress: 15,
+    });
+
     patchAgent(analyst, {
       status: 'working',
       targetDepartment: 'qa_lab',
       activityEmoji: '🧪',
-      bubbleText: 'Recibiendo código para auditoría 99.1%...',
-      progress: 40,
+      bubbleText: `Iniciando auditoría con ${subQa.characterName}...`,
+      progress: 45,
     });
+
     callbacks.onMissionStatus(mission.id, 'review');
     callbacks.onLog(
       makeLog(
         mission.id,
-        developer,
-        'success',
-        'Entrega enviada personalmente al Laboratorio QA de Walter White.'
-      )
-    );
-    callbacks.onLog(
-      makeLog(
-        mission.id,
-        analyst,
+        subQa,
         'info',
-        'Iniciando análisis de casos borde, seguridad y rendimiento.'
+        `Nueva persona generada: ${subQa.characterName} entra hacia Laboratorio QA.`
       )
     );
   });
 
-  schedule(11800, () => {
+  schedule(11200, () => {
+    callbacks.onDespawnAgent(subDesign.id);
+    patchAgent(subDev, {
+      status: 'walking',
+      targetDepartment: 'engineering',
+      activityEmoji: '👋',
+      bubbleText: 'Tarea terminada, saliendo...',
+      exiting: true,
+    });
     patchAgent(developer, {
       status: 'walking',
       targetDepartment: 'lounge',
       activityEmoji: '☕',
-      bubbleText: 'Un café rápido mientras QA audita',
+      bubbleText: 'A por un café mientras QA valida',
       progress: 100,
+    });
+    patchAgent(subQa, {
+      status: 'working',
+      targetDepartment: 'qa_lab',
+      activityEmoji: '🔬',
+      bubbleText: 'Ejecutando tests y seguridad...',
+      progress: 80,
     });
     patchAgent(analyst, {
       status: 'working',
       targetDepartment: 'qa_lab',
-      activityEmoji: '🔬',
-      bubbleText: 'Pureza de código 99.1% verificada...',
+      activityEmoji: '🧪',
+      bubbleText: 'Verificando pureza 99.1%...',
       progress: 85,
     });
     callbacks.onLog(
       makeLog(
         mission.id,
-        analyst,
+        subQa,
         'action',
-        'Validando tipos, cero fugas de credenciales y fluidez de Canvas.'
+        'Validando tipos estrictos, seguridad y casos borde.'
       )
     );
   });
 
-  schedule(14200, () => {
+  schedule(14000, () => {
+    callbacks.onDespawnAgent(subDev.id);
+    patchAgent(subQa, {
+      status: 'done',
+      targetDepartment: 'qa_lab',
+      activityEmoji: '✅',
+      bubbleText: 'Tests en verde, saliendo...',
+      progress: 100,
+      exiting: true,
+    });
     patchAgent(analyst, {
       status: 'walking',
       targetDepartment: 'meeting',
       activityEmoji: '✅',
-      bubbleText: 'QA aprobado: a Sala de Reuniones',
+      bubbleText: 'QA aprobado -> War Room',
       progress: 100,
     });
     patchAgent(orchestrator, {
       status: 'walking',
       targetDepartment: 'meeting',
       activityEmoji: '🏁',
-      bubbleText: 'Revisión final y consolidación...',
+      bubbleText: 'Consolidando entrega final...',
       progress: 85,
     });
     callbacks.onLog(
@@ -374,30 +530,18 @@ export function runSimulatedOrchestration(
         mission.id,
         analyst,
         'success',
-        'Auditoría QA aprobada sin incidentes críticos.'
+        'Auditoría aprobada por el equipo QA.'
       )
     );
   });
 
-  schedule(16400, () => {
-    patchAgent(analyst, {
-      status: 'done',
-      targetDepartment: 'meeting',
-      activityEmoji: '🧪',
-      bubbleText: 'Certificado 99.1%',
-      progress: 100,
-    });
-    patchAgent(orchestrator, {
-      status: 'working',
-      targetDepartment: 'meeting',
-      activityEmoji: '📄',
-      bubbleText: 'Ensamblando reporte Markdown final...',
-      progress: 96,
-    });
-  });
-
-  schedule(18200, () => {
-    const markdown = buildSimulatedMarkdown(project, mission);
+  schedule(16800, () => {
+    callbacks.onDespawnAgent(subQa.id);
+    const markdown = buildSimulatedMarkdown(project, mission, [
+      subDev,
+      subDesign,
+      subQa,
+    ]);
     patchAgent(orchestrator, {
       status: 'done',
       targetDepartment: 'executive',
@@ -409,14 +553,14 @@ export function runSimulatedOrchestration(
       status: 'done',
       targetDepartment: 'engineering',
       activityEmoji: '✅',
-      bubbleText: 'Listo para el siguiente reto',
+      bubbleText: 'Listo para la siguiente',
       progress: 100,
     });
     patchAgent(analyst, {
       status: 'done',
       targetDepartment: 'qa_lab',
-      activityEmoji: '✅',
-      bubbleText: 'Laboratorio en orden',
+      activityEmoji: '🧪',
+      bubbleText: 'Certificado 99.1%',
       progress: 100,
     });
     callbacks.onMissionStatus(mission.id, 'done');
@@ -426,7 +570,7 @@ export function runSimulatedOrchestration(
         mission.id,
         orchestrator,
         'success',
-        'Misión completada por todos los departamentos y guardada en Markdown.'
+        'Misión completada y subagentes retirados correctamente.'
       )
     );
     callbacks.onFinish();
@@ -437,5 +581,8 @@ export function runSimulatedOrchestration(
     for (const id of timers) {
       window.clearTimeout(id);
     }
+    callbacks.onDespawnAgent(subDev.id);
+    callbacks.onDespawnAgent(subDesign.id);
+    callbacks.onDespawnAgent(subQa.id);
   };
 }

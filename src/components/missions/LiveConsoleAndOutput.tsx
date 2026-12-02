@@ -102,13 +102,13 @@ export function LiveConsoleAndOutput({
 
         {activeTab === 'chat' ? (
           <div className="flex flex-col gap-2.5">
-            <div className="flex flex-wrap gap-1.5 text-[11px]">
-              {['/reunion', '/cafe', '/despachos', '/status'].map((cmd) => (
+            <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5 text-[11px]">
+              {['/spawn dev', '/spawn qa', '/spawn ui', '/reunion', '/cafe', '/despachos', '/status'].map((cmd) => (
                 <button
                   key={cmd}
                   type="button"
                   onClick={() => onSendChat(cmd)}
-                  className="rounded-full border border-slate-700/80 bg-slate-900/80 px-2.5 py-0.5 font-mono text-cyan-300 transition hover:border-cyan-400/60 hover:bg-cyan-500/15"
+                  className="shrink-0 rounded-full border border-slate-700/80 bg-slate-900/80 px-2.5 py-1 font-mono text-cyan-300 transition hover:border-cyan-400/60 hover:bg-cyan-500/15 sm:py-0.5"
                 >
                   {cmd}
                 </button>

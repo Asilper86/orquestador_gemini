@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Mission, MissionPriority, MissionStatus } from '../../types/domain';
 
 interface KanbanBoardProps {
@@ -6,7 +7,8 @@ interface KanbanBoardProps {
   runningMissionId: string | null;
   onSelectMission: (missionId: string) => void;
   onMoveMission: (missionId: string, nextStatus: MissionStatus) => void;
-  onRunMission: (mission: Mission) => void;
+  onRunMissionReal: (mission: Mission) => void;
+  onRunMissionSim: (mission: Mission) => void;
   onEditMission: (mission: Mission) => void;
   onDeleteMission: (missionId: string) => void;
   onCreateMission: () => void;
@@ -58,41 +60,72 @@ export function KanbanBoard({
   runningMissionId,
   onSelectMission,
   onMoveMission,
-  onRunMission,
+  onRunMissionReal,
+  onRunMissionSim,
   onEditMission,
   onDeleteMission,
   onCreateMission,
 }: KanbanBoardProps) {
+  const [mobileColumn, setMobileColumn] = useState<MissionStatus>('pending');
+
   return (
-    <section className="glass-panel rounded-2xl p-4">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+    <section className="glass-panel rounded-2xl p-3.5 sm:p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 sm:mb-4">
         <div>
-          <h2 className="text-sm font-bold tracking-wide text-slate-100 uppercase">
+          <h2 className="text-xs font-bold tracking-wide text-slate-100 uppercase sm:text-sm">
             <i className="fa-solid fa-table-columns mr-2 text-cyan-400" />
             Tablero de Misiones
           </h2>
-          <p className="text-xs text-slate-400">
-            Selecciona una tarjeta para ver logs y Markdown, o ejecútala en el cuartel 2D.
+          <p className="text-[11px] text-slate-400 sm:text-xs">
+            Toca una misión para ver logs/Markdown o simúlala en los departamentos.
           </p>
         </div>
         <button
           type="button"
           onClick={onCreateMission}
-          className="rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
+          className="rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3 py-2 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25 active:scale-95 sm:py-1.5"
         >
           <i className="fa-solid fa-plus mr-1.5" />
           Añadir misión
         </button>
       </div>
 
+      <div className="no-scrollbar mb-3 flex gap-1.5 overflow-x-auto md:hidden">
+        {COLUMNS.map((col) => {
+          const count = missions.filter((m) => m.status === col.status).length;
+          const active = mobileColumn === col.status;
+          return (
+            <button
+              key={col.status}
+              type="button"
+              onClick={() => setMobileColumn(col.status)}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                active
+                  ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
+                  : 'border-slate-800 bg-slate-900/70 text-slate-400'
+              }`}
+            >
+              <i className={`fa-solid ${col.icon} text-[11px]`} />
+              {col.title}
+              <span className={`rounded-full px-1.5 py-0.5 text-[10px] ${col.badge}`}>
+                {count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
         {COLUMNS.map((col) => {
           const colMissions = missions.filter((m) => m.status === col.status);
+          const hiddenOnMobile = mobileColumn !== col.status;
 
           return (
             <div
               key={col.status}
-              className="flex min-h-[220px] flex-col rounded-xl border border-slate-800/80 bg-slate-950/50 p-3"
+              className={`${
+                hiddenOnMobile ? 'hidden md:flex' : 'flex'
+              } min-h-[200px] flex-col rounded-xl border border-slate-800/80 bg-slate-950/50 p-3`}
             >
               <div className="mb-3 flex items-center justify-between">
                 <span className="flex items-center gap-2 text-xs font-bold text-slate-200">
@@ -107,7 +140,7 @@ export function KanbanBoard({
               <div className="flex flex-1 flex-col gap-2.5">
                 {colMissions.length === 0 ? (
                   <div className="flex flex-1 items-center justify-center rounded-lg border border-dashed border-slate-800 p-4 text-center text-[11px] text-slate-500">
-                    Sin misiones
+                    Sin misiones en {col.title.toLowerCase()}
                   </div>
                 ) : (
                   colMissions.map((mission) => {
@@ -142,23 +175,36 @@ export function KanbanBoard({
                         </p>
 
                         <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-800/80 pt-2">
-                          <div className="flex items-center gap-1">
+                          <div className="flex items-center gap-1.5">
                             <button
                               type="button"
                               disabled={Boolean(runningMissionId)}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onRunMission(mission);
+                                onRunMissionReal(mission);
                               }}
-                              className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[10px] font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:cursor-not-allowed disabled:opacity-40"
-                              title="Simular esta misión en el cuartel 2D"
+                              className="rounded-lg border border-cyan-500/45 bg-cyan-500/20 px-2.5 py-1.5 text-[11px] font-bold text-cyan-200 transition hover:bg-cyan-500/30 disabled:cursor-not-allowed disabled:opacity-40 sm:py-1 sm:text-[10px]"
+                              title="Ejecutar con Gemini real (/api/orchestrate)"
                             >
                               <i
                                 className={`fa-solid ${
-                                  isRunning ? 'fa-spinner fa-spin' : 'fa-play'
+                                  isRunning ? 'fa-spinner fa-spin' : 'fa-bolt'
                                 } mr-1`}
                               />
-                              {isRunning ? 'En curso' : 'Simular'}
+                              {isRunning ? 'En curso' : 'Gemini'}
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={Boolean(runningMissionId)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRunMissionSim(mission);
+                              }}
+                              className="rounded-lg border border-slate-700 bg-slate-800/80 px-2 py-1.5 text-[11px] text-slate-300 transition hover:border-slate-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40 sm:py-1 sm:text-[10px]"
+                              title="Simular offline"
+                            >
+                              <i className="fa-solid fa-flask" />
                             </button>
 
                             {nextStatus && (
@@ -168,7 +214,7 @@ export function KanbanBoard({
                                   e.stopPropagation();
                                   onMoveMission(mission.id, nextStatus);
                                 }}
-                                className="rounded-lg border border-slate-700 bg-slate-800/80 px-2 py-1 text-[10px] text-slate-300 transition hover:border-slate-500 hover:text-white"
+                                className="rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-[11px] text-slate-300 transition hover:border-slate-500 hover:text-white sm:py-1 sm:text-[10px]"
                                 title="Avanzar columna"
                               >
                                 <i className="fa-solid fa-arrow-right" />
@@ -183,7 +229,7 @@ export function KanbanBoard({
                                 e.stopPropagation();
                                 onEditMission(mission);
                               }}
-                              className="rounded p-1 text-[11px] text-slate-400 hover:bg-slate-700 hover:text-slate-100"
+                              className="rounded p-1.5 text-xs text-slate-400 hover:bg-slate-700 hover:text-slate-100"
                               title="Editar misión"
                             >
                               <i className="fa-solid fa-pen" />
@@ -194,7 +240,7 @@ export function KanbanBoard({
                                 e.stopPropagation();
                                 onDeleteMission(mission.id);
                               }}
-                              className="rounded p-1 text-[11px] text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+                              className="rounded p-1.5 text-xs text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
                               title="Eliminar misión"
                             >
                               <i className="fa-solid fa-trash" />
