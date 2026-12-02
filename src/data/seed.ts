@@ -331,6 +331,7 @@ export interface MetricCardProps {
     workspaces,
     projects,
     missions,
+    chatsByProject: {},
     activeWorkspaceId: 'ws-trabajo',
     activeProjectId: 'proj-core-saas',
     connections: { ...DEFAULT_CONNECTIONS },

@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AgentModal } from './components/agents/AgentModal';
 import { AgentRoster } from './components/agents/AgentRoster';
+import { LoginScreen } from './components/auth/LoginScreen';
 import { OfficeCanvas } from './components/canvas/OfficeCanvas';
 import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
 import { KanbanBoard } from './components/missions/KanbanBoard';
 import { LiveConsoleAndOutput } from './components/missions/LiveConsoleAndOutput';
+import {
+  ClaudeHandoffModal,
+  HandoffRequest,
+} from './components/modals/ClaudeHandoffModal';
+import { ClaudeSessionsModal } from './components/modals/ClaudeSessionsModal';
 import { ConnectionsModal } from './components/modals/ConnectionsModal';
 import { GitHubIssuesModal } from './components/modals/GitHubIssuesModal';
 import { MissionModal } from './components/modals/MissionModal';
@@ -13,9 +19,17 @@ import { OfficeBgModal } from './components/modals/OfficeBgModal';
 import { ProjectModal } from './components/modals/ProjectModal';
 import { WorkspaceModal } from './components/modals/WorkspaceModal';
 import { createDefaultAgents, DEFAULT_OFFICE_BG } from './data/seed';
+import { LocalClaudeSession } from './services/claudeBridge';
+import {
+  deleteCloudRow,
+  pullStateFromCloud,
+  pushStateToCloud,
+  subscribeToCloudRealtime,
+  uploadSpriteDataUrl,
+} from './services/cloudSync';
 import { fetchGitHubRepos } from './services/github';
 import { DEPARTMENTS } from './services/officeMap';
-import { runRealGeminiOrchestration } from './services/orchestratorClient';
+import { runRealOrchestration } from './services/orchestratorClient';
 import {
   createGeneratedAgentPersona,
   createIdleRuntimeMap,
@@ -24,6 +38,11 @@ import {
 } from './services/simulator';
 import { generateRealSpriteWithGemini } from './services/spriteFinder';
 import { loadAppState, resetAppState, saveAppState } from './services/storage';
+import {
+  ALLOWED_OWNER_EMAIL,
+  getSupabaseClient,
+  isSupabaseConfigured,
+} from './services/supabase';
 import {
   AgentConfig,
   AgentRole,
@@ -53,6 +72,14 @@ const IDLE_ACTIVITIES: { dept: DepartmentId; emoji: string; text: string }[] = [
 type ActiveView = 'office' | 'team' | 'missions' | 'console';
 
 export default function App() {
+  const [authReady, setAuthReady] = useState(!isSupabaseConfigured);
+  const [authUser, setAuthUser] = useState<{ id: string; email: string } | null>(null);
+  const [blockedEmailMsg, setBlockedEmailMsg] = useState('');
+  const [cloudStatus, setCloudStatus] = useState<'local' | 'syncing' | 'synced'>(
+    'local'
+  );
+  const [cloudHydrated, setCloudHydrated] = useState(false);
+
   const [data, setData] = useState<AppDataState>(() => loadAppState());
   const [selectedMissionId, setSelectedMissionId] = useState<string>('');
   const [runtimeMap, setRuntimeMap] = useState<Record<string, AgentRuntimeState>>({});
@@ -63,17 +90,16 @@ export default function App() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [activeView, setActiveView] = useState<ActiveView>('office');
   const [orchestrationError, setOrchestrationError] = useState<string>('');
-  const [chatMessages, setChatMessages] = useState<OfficeChatMessage[]>(() => [
-    {
-      id: 'chat-welcome',
-      senderName: 'Rayo McQueen · Dirección',
-      senderType: 'agent',
-      provider: 'gemini',
-      department: 'executive',
-      text: '¡Oficina 2D activa! Cada agente o subagente que generes creará una persona pixel-art que entra por la puerta hacia su departamento. Prueba /spawn dev, /spawn qa, /spawn ui o Simular Orquestación.',
-      timestamp: new Date().toISOString(),
-    },
-  ]);
+  const [claudeSessionsOpen, setClaudeSessionsOpen] = useState(false);
+  const [handoffState, setHandoffState] = useState<{
+    request: HandoffRequest;
+    resolve: (
+      result:
+        | { mode: 'manual'; output: string }
+        | { mode: 'gemini_fallback' }
+        | { mode: 'cancel' }
+    ) => void;
+  } | null>(null);
 
   const [repos, setRepos] = useState<GitHubRepoSummary[]>([]);
   const [loadingRepos, setLoadingRepos] = useState(false);
@@ -96,10 +122,122 @@ export default function App() {
   const [issuesModalOpen, setIssuesModalOpen] = useState(false);
 
   const cancelSimRef = useRef<(() => void) | null>(null);
+  const isApplyingRemoteRef = useRef(false);
+  const cloudSyncTimerRef = useRef<number | null>(null);
+  const latestDataRef = useRef(data);
+  latestDataRef.current = data;
 
   useEffect(() => {
     saveAppState(data);
   }, [data]);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    const applySession = async (
+      sessionUser: { id: string; email?: string } | null
+    ) => {
+      if (!sessionUser) {
+        setAuthUser(null);
+        setCloudHydrated(false);
+        setCloudStatus('local');
+        setAuthReady(true);
+        return;
+      }
+
+      const email = (sessionUser.email || '').toLowerCase();
+      if (email !== ALLOWED_OWNER_EMAIL) {
+        await supabase.auth.signOut();
+        setAuthUser(null);
+        setBlockedEmailMsg(
+          `La cuenta "${email}" no está autorizada. Solo puede entrar ${ALLOWED_OWNER_EMAIL}.`
+        );
+        setAuthReady(true);
+        return;
+      }
+
+      setBlockedEmailMsg('');
+      setAuthUser({ id: sessionUser.id, email });
+      setAuthReady(true);
+    };
+
+    void supabase.auth.getSession().then(({ data: sessionData }) => {
+      void applySession(sessionData.session?.user ?? null);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      void applySession(session?.user ?? null);
+    });
+
+    return () => {
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authUser) return;
+    let active = true;
+
+    const hydrateAndSubscribe = async () => {
+      setCloudStatus('syncing');
+      const remote = await pullStateFromCloud(authUser.id);
+      if (!active) return;
+
+      if (remote) {
+        isApplyingRemoteRef.current = true;
+        setData(remote);
+        window.setTimeout(() => {
+          isApplyingRemoteRef.current = false;
+        }, 400);
+      } else {
+        await pushStateToCloud(authUser.id, latestDataRef.current);
+      }
+
+      if (active) {
+        setCloudHydrated(true);
+        setCloudStatus('synced');
+      }
+    };
+
+    void hydrateAndSubscribe();
+
+    const unsubscribe = subscribeToCloudRealtime(authUser.id, () => {
+      void pullStateFromCloud(authUser.id).then((remote) => {
+        if (!active || !remote) return;
+        isApplyingRemoteRef.current = true;
+        setData(remote);
+        window.setTimeout(() => {
+          isApplyingRemoteRef.current = false;
+        }, 400);
+      });
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [authUser]);
+
+  useEffect(() => {
+    if (!authUser || !cloudHydrated || isApplyingRemoteRef.current) return;
+    if (cloudSyncTimerRef.current) {
+      window.clearTimeout(cloudSyncTimerRef.current);
+    }
+    setCloudStatus('syncing');
+    cloudSyncTimerRef.current = window.setTimeout(() => {
+      void pushStateToCloud(authUser.id, data).finally(() => {
+        setCloudStatus('synced');
+      });
+    }, 900);
+
+    return () => {
+      if (cloudSyncTimerRef.current) {
+        window.clearTimeout(cloudSyncTimerRef.current);
+      }
+    };
+  }, [authUser, cloudHydrated, data]);
 
   const syncGitHubRepos = useCallback(
     async (
@@ -216,22 +354,51 @@ export default function App() {
     };
   }, []);
 
-  const appendChat = (msg: Omit<OfficeChatMessage, 'id' | 'timestamp'>) => {
-    setChatMessages((prev) => [
-      ...prev.slice(-30),
+  const projectChatMessages = useMemo(() => {
+    if (!activeProject) return [];
+    const saved = data.chatsByProject[activeProject.id];
+    if (saved && saved.length > 0) return saved;
+    return [
       {
-        ...msg,
-        id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        timestamp: new Date().toISOString(),
+        id: `chat-welcome-${activeProject.id}`,
+        senderName: 'Rayo McQueen · Dirección',
+        senderType: 'agent' as const,
+        provider: 'gemini' as const,
+        department: 'executive' as const,
+        text: `¡Oficina 2D activa para ${activeProject.name}! Usa /tarea <título>, /spawn dev|qa|ui, /reunion, /cafe o pulsa "+ A tarea" en cualquier mensaje para convertirlo en misión.`,
+        timestamp: activeProject.createdAt,
       },
-    ]);
+    ];
+  }, [activeProject, data.chatsByProject]);
+
+  const appendChat = (msg: Omit<OfficeChatMessage, 'id' | 'timestamp'>) => {
+    const projectId = activeProject?.id;
+    if (!projectId) return;
+    const entry: OfficeChatMessage = {
+      ...msg,
+      id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+    };
+    setData((prev) => {
+      const current = prev.chatsByProject[projectId] ?? [];
+      return {
+        ...prev,
+        chatsByProject: {
+          ...prev.chatsByProject,
+          [projectId]: [...current.slice(-40), entry],
+        },
+      };
+    });
   };
 
   const hydrateAgentRealSprite = useCallback(
     (agentId: string, name: string, roleLabel: string, isTemporary: boolean) => {
-      void generateRealSpriteWithGemini({ name, roleLabel }).then((res) => {
+      void generateRealSpriteWithGemini({ name, roleLabel }).then(async (res) => {
         if (!res.ok || !res.spriteUrl) return;
-        const url = res.spriteUrl;
+        const url =
+          authUser && !isTemporary && res.spriteUrl.startsWith('data:image/')
+            ? await uploadSpriteDataUrl(authUser.id, `agent-${name}`, res.spriteUrl)
+            : res.spriteUrl;
         if (isTemporary) {
           setSpawnedAgents((prev) =>
             prev.map((a) =>
@@ -255,7 +422,7 @@ export default function App() {
         }
       });
     },
-    []
+    [authUser]
   );
 
   const handleGenerateAgent = (role: AgentRole, customName?: string) => {
@@ -350,6 +517,9 @@ export default function App() {
             : p
         ),
       }));
+      if (authUser) {
+        void deleteCloudRow('agents', agentId);
+      }
     }, 2800);
   };
 
@@ -470,6 +640,37 @@ export default function App() {
         text: 'Cada agente regresa a su departamento listo para recibir misiones.',
       });
       return;
+    }
+
+    if (lower.startsWith('/tarea')) {
+      const taskText = text.trim().slice(6).trim();
+      if (taskText) {
+        const now = new Date().toISOString();
+        const mission: Mission = {
+          id: `mis-chat-${Date.now()}`,
+          projectId: activeProject.id,
+          title: taskText.length > 72 ? `${taskText.slice(0, 69)}...` : taskText,
+          description: taskText,
+          status: 'pending',
+          priority: 'high',
+          createdAt: now,
+          updatedAt: now,
+          outputMarkdown: '',
+          logs: [],
+        };
+        setData((prev) => ({
+          ...prev,
+          missions: [mission, ...prev.missions],
+        }));
+        setSelectedMissionId(mission.id);
+        appendChat({
+          senderName: 'Rayo McQueen · Dirección',
+          senderType: 'agent',
+          provider: 'gemini',
+          text: `Misión añadida al Kanban: "${mission.title}". Puedes lanzarla desde la pestaña Misiones o con el botón superior.`,
+        });
+        return;
+      }
     }
 
     if (lower === '/status') {
@@ -598,67 +799,79 @@ export default function App() {
     });
 
     const missionId = missionToRun.id;
-    cancelSimRef.current = runRealGeminiOrchestration(activeProject, missionToRun, {
-      onRuntimeChange: (states) => setRuntimeMap(states),
-      onSpawnAgent: (subagent) => {
-        setSpawnedAgents((prev) => [...prev, subagent]);
-        hydrateAgentRealSprite(
-          subagent.id,
-          subagent.characterName,
-          subagent.roleLabel,
-          true
-        );
-      },
-      onDespawnAgent: (agentId) => {
-        setSpawnedAgents((prev) => prev.filter((a) => a.id !== agentId));
-      },
-      onLog: (log) => {
-        setLiveLogs((prev) => [...prev, log]);
-        setData((prev) => ({
-          ...prev,
-          missions: prev.missions.map((m) =>
-            m.id === missionId ? { ...m, logs: [...m.logs, log] } : m
-          ),
-        }));
-      },
-      onMissionStatus: (id, status) => {
-        setData((prev) => ({
-          ...prev,
-          missions: prev.missions.map((m) =>
-            m.id === id
-              ? { ...m, status, updatedAt: new Date().toISOString() }
-              : m
-          ),
-        }));
-      },
-      onMissionComplete: (id, markdown) => {
-        setData((prev) => ({
-          ...prev,
-          missions: prev.missions.map((m) =>
-            m.id === id
-              ? {
-                  ...m,
-                  outputMarkdown: markdown,
-                  updatedAt: new Date().toISOString(),
-                }
-              : m
-          ),
-        }));
-        appendChat({
-          senderName: 'Rayo McQueen · Dirección',
-          senderType: 'agent',
-          provider: 'gemini',
-          text: 'Ka-Chow! Orquestación real con Gemini finalizada. Revisa el entregable en Chat & Docs.',
-        });
-      },
-      onError: (message) => {
-        setOrchestrationError(message);
-      },
-      onFinish: () => {
-        cancelSimRef.current = null;
-        setRunningMissionId(null);
-      },
-    });
+    cancelSimRef.current = runRealOrchestration(
+      activeProject,
+      missionToRun,
+      data.connections.claudeBridgeUrl,
+      {
+        onRuntimeChange: (states) => setRuntimeMap(states),
+        onSpawnAgent: (subagent) => {
+          setSpawnedAgents((prev) => [...prev, subagent]);
+          hydrateAgentRealSprite(
+            subagent.id,
+            subagent.characterName,
+            subagent.roleLabel,
+            true
+          );
+        },
+        onDespawnAgent: (agentId) => {
+          setSpawnedAgents((prev) => prev.filter((a) => a.id !== agentId));
+        },
+        onLog: (log) => {
+          setLiveLogs((prev) => [...prev, log]);
+          setData((prev) => ({
+            ...prev,
+            missions: prev.missions.map((m) =>
+              m.id === missionId ? { ...m, logs: [...m.logs, log] } : m
+            ),
+          }));
+        },
+        onMissionStatus: (id, status) => {
+          setData((prev) => ({
+            ...prev,
+            missions: prev.missions.map((m) =>
+              m.id === id
+                ? { ...m, status, updatedAt: new Date().toISOString() }
+                : m
+            ),
+          }));
+        },
+        onMissionComplete: (id, markdown) => {
+          setData((prev) => ({
+            ...prev,
+            missions: prev.missions.map((m) =>
+              m.id === id
+                ? {
+                    ...m,
+                    outputMarkdown: markdown,
+                    updatedAt: new Date().toISOString(),
+                  }
+                : m
+            ),
+          }));
+          appendChat({
+            senderName: 'Rayo McQueen · Dirección',
+            senderType: 'agent',
+            provider: 'gemini',
+            text:
+              activeProject.engineMode === 'gemini_claude'
+                ? 'Ka-Chow! Orquestación híbrida Gemini + Claude finalizada. Revisa el entregable en Chat & Docs.'
+                : 'Ka-Chow! Orquestación real con Gemini finalizada. Revisa el entregable en Chat & Docs.',
+          });
+        },
+        onRequestHandoff: (request) =>
+          new Promise((resolve) => {
+            setHandoffState({ request, resolve });
+          }),
+        onError: (message) => {
+          setOrchestrationError(message);
+        },
+        onFinish: () => {
+          cancelSimRef.current = null;
+          setRunningMissionId(null);
+        },
+      }
+    );
   };
 
   const startSimulation = (targetMission?: Mission) => {
@@ -837,6 +1050,9 @@ export default function App() {
           ? nextProj?.id ?? ''
           : prev.activeProjectId,
     }));
+    if (authUser) {
+      void deleteCloudRow('workspaces', workspaceId);
+    }
   };
 
   const handleSaveProject = (
@@ -908,13 +1124,33 @@ export default function App() {
           ? fallbackProject?.id ?? ''
           : prev.activeProjectId,
     }));
+    if (authUser) {
+      void deleteCloudRow('projects', projectId);
+    }
   };
 
-  const handleSaveAgent = (updated: AgentConfig) => {
+  const handleSaveAgent = async (updated: AgentConfig) => {
     if (!activeProject) return;
-    if (updated.isTemporary) {
+    let finalAgent = updated;
+    if (
+      authUser &&
+      !updated.isTemporary &&
+      updated.sprite.src.startsWith('data:image/')
+    ) {
+      const publicUrl = await uploadSpriteDataUrl(
+        authUser.id,
+        `agent-${updated.id}`,
+        updated.sprite.src
+      );
+      finalAgent = {
+        ...updated,
+        sprite: { ...updated.sprite, src: publicUrl },
+      };
+    }
+
+    if (finalAgent.isTemporary) {
       setSpawnedAgents((prev) =>
-        prev.map((a) => (a.id === updated.id ? updated : a))
+        prev.map((a) => (a.id === finalAgent.id ? finalAgent : a))
       );
     } else {
       setData((prev) => ({
@@ -923,7 +1159,9 @@ export default function App() {
           p.id === activeProject.id
             ? {
                 ...p,
-                agents: p.agents.map((a) => (a.id === updated.id ? updated : a)),
+                agents: p.agents.map((a) =>
+                  a.id === finalAgent.id ? finalAgent : a
+                ),
               }
             : p
         ),
@@ -932,12 +1170,17 @@ export default function App() {
     setEditingAgent(null);
   };
 
-  const handleSaveOfficeBg = (url: string) => {
+  const handleSaveOfficeBg = async (url: string) => {
     if (!activeProject) return;
+    const finalUrl =
+      authUser && url.startsWith('data:image/')
+        ? await uploadSpriteDataUrl(authUser.id, `bg-${activeProject.id}`, url)
+        : url;
+
     setData((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
-        p.id === activeProject.id ? { ...p, officeBackgroundUrl: url } : p
+        p.id === activeProject.id ? { ...p, officeBackgroundUrl: finalUrl } : p
       ),
     }));
     setOfficeBgOpen(false);
@@ -983,6 +1226,102 @@ export default function App() {
     }));
     setSelectedMissionId(mission.id);
     setIssuesModalOpen(false);
+  };
+
+  const handleCreateMissionFromChat = (msg: OfficeChatMessage) => {
+    if (!activeProject) return;
+    const now = new Date().toISOString();
+    const cleanText = msg.text.trim();
+    const mission: Mission = {
+      id: `mis-chat-${Date.now()}`,
+      projectId: activeProject.id,
+      title: cleanText.length > 70 ? `${cleanText.slice(0, 67)}...` : cleanText,
+      description: `Creada desde Chat (${msg.senderName}): ${cleanText}`,
+      status: 'pending',
+      priority: 'medium',
+      createdAt: now,
+      updatedAt: now,
+      outputMarkdown: '',
+      logs: [],
+    };
+    setData((prev) => ({
+      ...prev,
+      missions: [mission, ...prev.missions],
+    }));
+    setSelectedMissionId(mission.id);
+    setActiveView('missions');
+  };
+
+  const handleImportClaudeSessionAsMission = (session: LocalClaudeSession) => {
+    if (!activeProject) return;
+    const now = new Date().toISOString();
+    const mission: Mission = {
+      id: `mis-claude-${session.id}-${Date.now()}`,
+      projectId: activeProject.id,
+      title: `[Claude · ${session.projectFolder}] ${
+        session.preview.length > 56
+          ? `${session.preview.slice(0, 53)}...`
+          : session.preview
+      }`,
+      description: `Sesión importada de Claude Code Local (${session.cwd || session.projectFolder}):\n${session.preview}`,
+      status: 'pending',
+      priority: 'high',
+      createdAt: now,
+      updatedAt: now,
+      outputMarkdown: '',
+      logs: [],
+    };
+    setData((prev) => ({
+      ...prev,
+      missions: [mission, ...prev.missions],
+    }));
+    setSelectedMissionId(mission.id);
+    setClaudeSessionsOpen(false);
+    setActiveView('missions');
+  };
+
+  const handleImportClaudeSessionAsProject = (session: LocalClaudeSession) => {
+    const now = new Date().toISOString();
+    const projectId = `proj-claude-${Date.now()}`;
+    const nextProject: Project = {
+      id: projectId,
+      workspaceId: data.activeWorkspaceId,
+      name: session.projectFolder,
+      description: `Proyecto importado desde Claude Code Local (${session.cwd || 'local'})`,
+      techStack: 'Claude Code Local, TypeScript',
+      githubRepo: '',
+      githubBranch: 'main',
+      systemPrompt: `Contexto inicial de sesión Claude Code: ${session.preview}`,
+      engineMode: 'gemini_claude',
+      claudeBridgeMode: 'claude_code_local',
+      officeBackgroundUrl: DEFAULT_OFFICE_BG,
+      agents: createDefaultAgents(projectId, 'gemini_claude'),
+      createdAt: now,
+    };
+    const initialMission: Mission = {
+      id: `mis-claude-${Date.now()}`,
+      projectId,
+      title:
+        session.preview.length > 68
+          ? `${session.preview.slice(0, 65)}...`
+          : session.preview,
+      description: session.preview,
+      status: 'pending',
+      priority: 'high',
+      createdAt: now,
+      updatedAt: now,
+      outputMarkdown: '',
+      logs: [],
+    };
+    setData((prev) => ({
+      ...prev,
+      projects: [...prev.projects, nextProject],
+      missions: [initialMission, ...prev.missions],
+      activeProjectId: projectId,
+    }));
+    setSelectedMissionId(initialMission.id);
+    setClaudeSessionsOpen(false);
+    setActiveView('missions');
   };
 
   const handleSaveMission = (
@@ -1043,6 +1382,16 @@ export default function App() {
     if (selectedMissionId === missionId) {
       setSelectedMissionId('');
     }
+    if (authUser) {
+      void deleteCloudRow('missions', missionId);
+    }
+  };
+
+  const handleSignOut = async () => {
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
   };
 
   const handleResetDemo = () => {
@@ -1052,6 +1401,19 @@ export default function App() {
     setSelectedMissionId('');
     setLiveLogs([]);
   };
+
+  if (isSupabaseConfigured && !authReady) {
+    return (
+      <div className="flex min-h-[100dvh] items-center justify-center bg-slate-950 text-xs text-slate-300">
+        <i className="fa-solid fa-spinner fa-spin mr-2 text-cyan-400" />
+        Conectando con Supabase...
+      </div>
+    );
+  }
+
+  if (isSupabaseConfigured && !authUser) {
+    return <LoginScreen blockedEmailMessage={blockedEmailMsg} />;
+  }
 
   const isOfficeLocked = activeView === 'office' && Boolean(activeProject);
 
@@ -1077,6 +1439,9 @@ export default function App() {
         onEditProject={(proj) => setProjectModal({ open: true, editing: proj })}
         onDeleteProject={handleDeleteProject}
         onResetDemo={handleResetDemo}
+        cloudStatus={cloudStatus}
+        userEmail={authUser?.email}
+        onSignOut={authUser ? () => void handleSignOut() : undefined}
       />
 
       <div
@@ -1099,6 +1464,7 @@ export default function App() {
           }
           onConfigureOfficeBg={() => setOfficeBgOpen(true)}
           onOpenConnections={() => setConnectionsOpen(true)}
+          onOpenClaudeSessions={() => setClaudeSessionsOpen(true)}
           onImportGitHubIssues={() => setIssuesModalOpen(true)}
           onCreateMission={() => setMissionModal({ open: true, editing: null })}
         />
@@ -1255,8 +1621,9 @@ export default function App() {
                   agents={allOfficeAgents}
                   mission={selectedMission}
                   liveLogs={liveLogs}
-                  chatMessages={chatMessages}
+                  chatMessages={projectChatMessages}
                   onSendChat={handleSendChat}
+                  onCreateMissionFromChat={handleCreateMissionFromChat}
                   onClearLogs={() => setLiveLogs([])}
                 />
               )}
@@ -1300,7 +1667,7 @@ export default function App() {
           agent={editingAgent}
           projectEngineMode={activeProject.engineMode}
           onClose={() => setEditingAgent(null)}
-          onSave={handleSaveAgent}
+          onSave={(updated) => void handleSaveAgent(updated)}
         />
       )}
 
@@ -1336,7 +1703,7 @@ export default function App() {
         <OfficeBgModal
           currentUrl={activeProject.officeBackgroundUrl}
           onClose={() => setOfficeBgOpen(false)}
-          onSave={handleSaveOfficeBg}
+          onSave={(url) => void handleSaveOfficeBg(url)}
         />
       )}
 
@@ -1355,6 +1722,36 @@ export default function App() {
           githubToken={data.connections.githubToken}
           onClose={() => setIssuesModalOpen(false)}
           onImportIssue={handleImportIssue}
+        />
+      )}
+
+      {claudeSessionsOpen && (
+        <ClaudeSessionsModal
+          bridgeUrl={data.connections.claudeBridgeUrl}
+          onClose={() => setClaudeSessionsOpen(false)}
+          onImportAsMission={handleImportClaudeSessionAsMission}
+          onImportAsProject={handleImportClaudeSessionAsProject}
+        />
+      )}
+
+      {handoffState && (
+        <ClaudeHandoffModal
+          request={handoffState.request}
+          onSubmitResponse={(output) => {
+            const { resolve } = handoffState;
+            setHandoffState(null);
+            resolve({ mode: 'manual', output });
+          }}
+          onFallbackGemini={() => {
+            const { resolve } = handoffState;
+            setHandoffState(null);
+            resolve({ mode: 'gemini_fallback' });
+          }}
+          onCancel={() => {
+            const { resolve } = handoffState;
+            setHandoffState(null);
+            resolve({ mode: 'cancel' });
+          }}
         />
       )}
     </div>

@@ -13,6 +13,7 @@ interface HeaderProps {
   onEditProject: () => void;
   onConfigureOfficeBg: () => void;
   onOpenConnections: () => void;
+  onOpenClaudeSessions: () => void;
   onImportGitHubIssues: () => void;
   onCreateMission: () => void;
 }
@@ -30,6 +31,7 @@ export function Header({
   onEditProject,
   onConfigureOfficeBg,
   onOpenConnections,
+  onOpenClaudeSessions,
   onImportGitHubIssues,
   onCreateMission,
 }: HeaderProps) {
@@ -129,6 +131,17 @@ export function Header({
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <div className="hidden items-center gap-2 lg:flex">
+            {isHybrid && (
+              <button
+                type="button"
+                onClick={onOpenClaudeSessions}
+                className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                title="Importar chats y proyectos de Claude Code local"
+              >
+                <i className="fa-solid fa-terminal mr-1.5 text-amber-400" />
+                Chats Claude
+              </button>
+            )}
             {project.githubRepo && (
               <button
                 type="button"
@@ -193,11 +206,19 @@ export function Header({
                     ? 'bg-gradient-to-r from-cyan-400 to-amber-400 shadow-amber-500/25'
                     : 'bg-gradient-to-r from-cyan-400 to-sky-500 shadow-cyan-500/25'
                 }`}
-                title="Orquestar misión real con Gemini (/api/orchestrate)"
+                title={
+                  isHybrid
+                    ? 'Orquestar en modo híbrido Gemini + Claude'
+                    : 'Orquestar misión real con Gemini (/api/orchestrate)'
+                }
               >
                 <i className="fa-solid fa-bolt sm:mr-1.5" />
-                <span className="ml-1 sm:ml-0">Gemini</span>
-                <span className="hidden xl:inline"> Real</span>
+                <span className="ml-1 sm:ml-0">
+                  {isHybrid ? 'Ejecutar' : 'Gemini'}
+                </span>
+                <span className="hidden xl:inline">
+                  {isHybrid ? ' Híbrido' : ' Real'}
+                </span>
               </button>
             </div>
           )}
@@ -257,6 +278,16 @@ export function Header({
         </button>
 
         <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
+          {isHybrid && (
+            <button
+              type="button"
+              onClick={onOpenClaudeSessions}
+              className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-amber-200"
+            >
+              <i className="fa-solid fa-terminal mr-1" />
+              Chats
+            </button>
+          )}
           {project.githubRepo && (
             <button
               type="button"

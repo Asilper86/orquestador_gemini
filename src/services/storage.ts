@@ -58,6 +58,10 @@ export function loadAppState(): AppDataState {
         })),
       })),
       missions: parsed.missions,
+      chatsByProject:
+        parsed.chatsByProject && typeof parsed.chatsByProject === 'object'
+          ? parsed.chatsByProject
+          : {},
       activeWorkspaceId,
       activeProjectId: projectInWorkspace?.id ?? fallbackProject?.id ?? '',
       connections: mergedConnections,

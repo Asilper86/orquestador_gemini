@@ -23,6 +23,11 @@
   status = 200
 
 [[redirects]]
+  from = "/api/claude-step"
+  to = "/.netlify/functions/claude-step"
+  status = 200
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200

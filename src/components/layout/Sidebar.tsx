@@ -16,6 +16,9 @@ interface SidebarProps {
   onEditProject: (project: Project) => void;
   onDeleteProject: (projectId: string) => void;
   onResetDemo: () => void;
+  cloudStatus: 'local' | 'syncing' | 'synced';
+  userEmail?: string;
+  onSignOut?: () => void;
 }
 
 const ACCENT_STYLES: Record<Workspace['accent'], string> = {
@@ -41,6 +44,9 @@ export function Sidebar({
   onEditProject,
   onDeleteProject,
   onResetDemo,
+  cloudStatus,
+  userEmail,
+  onSignOut,
 }: SidebarProps) {
   const workspaceProjects = projects.filter(
     (p) => p.workspaceId === activeWorkspaceId
@@ -281,11 +287,23 @@ export function Sidebar({
           </div>
         </div>
 
-        <div className="border-t border-slate-800/80 p-4">
+        <div className="space-y-2 border-t border-slate-800/80 p-4">
           <div className="flex items-center justify-between text-[11px] text-slate-400">
-            <span>
-              <i className="fa-solid fa-database mr-1.5 text-cyan-400" />
-              Fase 1 · localStorage
+            <span className="flex items-center gap-1.5">
+              <i
+                className={`fa-solid ${
+                  cloudStatus === 'synced'
+                    ? 'fa-cloud text-emerald-400'
+                    : cloudStatus === 'syncing'
+                    ? 'fa-rotate fa-spin text-cyan-400'
+                    : 'fa-database text-cyan-400'
+                }`}
+              />
+              {cloudStatus === 'synced'
+                ? 'Supabase Sync ON'
+                : cloudStatus === 'syncing'
+                ? 'Sincronizando...'
+                : 'Modo localStorage'}
             </span>
             <button
               type="button"
@@ -296,6 +314,18 @@ export function Sidebar({
               Reset
             </button>
           </div>
+          {userEmail && onSignOut && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 text-[10px]">
+              <span className="truncate text-slate-300">{userEmail}</span>
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="shrink-0 font-semibold text-rose-300 hover:text-rose-200"
+              >
+                Salir
+              </button>
+            </div>
+          )}
         </div>
       </aside>
     </>

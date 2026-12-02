@@ -195,6 +195,7 @@ export interface AppDataState {
   workspaces: Workspace[];
   projects: Project[];
   missions: Mission[];
+  chatsByProject: Record<string, OfficeChatMessage[]>;
   activeWorkspaceId: string;
   activeProjectId: string;
   connections: ConnectionsConfig;

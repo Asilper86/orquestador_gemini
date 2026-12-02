@@ -25,6 +25,7 @@ function localApiPlugin(): Plugin {
       const routes: Record<string, string> = {
         '/api/orchestrate': '/netlify/functions/orchestrate.ts',
         '/api/generate-sprite': '/netlify/functions/generate-sprite.ts',
+        '/api/claude-step': '/netlify/functions/claude-step.ts',
       };
 
       server.middlewares.use(

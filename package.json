@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "bridge": "node bridge/claude-bridge.mjs",
     "dev:netlify": "npx netlify-cli dev",
     "build": "tsc -b && vite build",
     "check:functions": "tsc -p tsconfig.functions.json --noEmit",
@@ -13,6 +14,7 @@
   "dependencies": {
     "@fortawesome/fontawesome-free": "^6.7.2",
     "@google/genai": "^1.30.0",
+    "@supabase/supabase-js": "^2.49.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
