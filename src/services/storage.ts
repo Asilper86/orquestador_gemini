@@ -1,0 +1,68 @@
+import { AppDataState } from '../types/domain';
+import { createSeedState, DEFAULT_CONNECTIONS, DEFAULT_OFFICE_BG } from '../data/seed';
+
+const STORAGE_KEY = 'orquestador_hq_2d_v3';
+
+export function loadAppState(): AppDataState {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      const seed = createSeedState();
+      saveAppState(seed);
+      return seed;
+    }
+    const parsed = JSON.parse(raw) as Partial<AppDataState>;
+    if (
+      !Array.isArray(parsed.workspaces) ||
+      !Array.isArray(parsed.projects) ||
+      !Array.isArray(parsed.missions) ||
+      parsed.workspaces.length === 0
+    ) {
+      const seed = createSeedState();
+      saveAppState(seed);
+      return seed;
+    }
+
+    const activeWorkspaceId = parsed.workspaces.some((w) => w.id === parsed.activeWorkspaceId)
+      ? (parsed.activeWorkspaceId as string)
+      : parsed.workspaces[0].id;
+
+    const projectInWorkspace = parsed.projects.find(
+      (p) => p.id === parsed.activeProjectId && p.workspaceId === activeWorkspaceId
+    );
+    const fallbackProject = parsed.projects.find((p) => p.workspaceId === activeWorkspaceId);
+
+    return {
+      workspaces: parsed.workspaces,
+      projects: parsed.projects.map((p) => ({
+        ...p,
+        officeBackgroundUrl: p.officeBackgroundUrl || DEFAULT_OFFICE_BG,
+      })),
+      missions: parsed.missions,
+      activeWorkspaceId,
+      activeProjectId: projectInWorkspace?.id ?? fallbackProject?.id ?? '',
+      connections: {
+        ...DEFAULT_CONNECTIONS,
+        ...(parsed.connections ?? {}),
+      },
+    };
+  } catch {
+    const seed = createSeedState();
+    saveAppState(seed);
+    return seed;
+  }
+}
+
+export function saveAppState(state: AppDataState): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function resetAppState(): AppDataState {
+  const seed = createSeedState();
+  saveAppState(seed);
+  return seed;
+}
